@@ -55,7 +55,14 @@ func set_texture_rid(new_rid : RID, size : Vector2i, format : RenderingDevice.Da
 	texture_format = format
 	texture_needs_update = true
 
-func in_thread_get_texture() -> Texture2D:
+func in_thread_get_texture() -> Image:
+	# MM-FORK: this runs on the render thread (via mm_renderer.thread_run). It used to call
+	# texture.set_image.call_deferred(image), deferring the ImageTexture update to main-thread
+	# idle time. A caller that read get_image() immediately after get_texture() (notably export
+	# via save_to_file) could then see a null image nondeterministically, depending on whether
+	# the deferred call had flushed yet -- the root cause of incomplete/nondeterministic CLI
+	# export. Now we return the decoded Image and let get_texture() apply it synchronously on
+	# the main thread.
 	if texture_needs_update:
 		var byte_data : PackedByteArray = rd.texture_get_data(rid, 0)
 		var image_format : Image.Format
@@ -71,14 +78,18 @@ func in_thread_get_texture() -> Texture2D:
 			RenderingDevice.DATA_FORMAT_R8G8B8A8_UNORM:
 				image_format = Image.FORMAT_RGBA8
 		var image : Image = Image.create_from_data(texture_size.x, texture_size.y, false, image_format, byte_data)
-		texture.set_image.call_deferred(image)
 		texture_needs_update = false
-	return texture
+		return image
+	return null
 
 func get_texture() -> Texture2D:
 	if texture_needs_update:
 		if rd and rid.is_valid():
-			await mm_renderer.thread_run(in_thread_get_texture)
+			var image : Image = await mm_renderer.thread_run(in_thread_get_texture)
+			# MM-FORK: apply the read-back image on the main thread so the ImageTexture is
+			# guaranteed populated before this function returns (see in_thread_get_texture).
+			if image != null:
+				texture.set_image(image)
 	return texture
 
 func set_texture(new_texture : ImageTexture) -> void:
