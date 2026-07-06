@@ -54,6 +54,20 @@ func export_files(files, output_dir, target, target_file, image_size) -> void:
 		var mat_author_lower = name_to_lower(mat_author)
 		if gen != null:
 			add_child(gen)
+			# MM-FORK: add_child() synchronously fires _ready() on every MMGenBuffer in the
+			# graph, which kicks off do_update_shader() and (once it compiles) registers the
+			# buffer with mm_deps as invalidated/pending. The actual GPU render of each buffer
+			# only happens later, via mm_deps.do_update() -- which is scheduled with
+			# call_deferred() (dependencies.gd:update()), i.e. it needs at least one process
+			# frame to even start, and can take several deferred cycles to resolve dependency
+			# chains between buffers. gen_material.export_material()'s own per-file wait uses a
+			# "render queue count stopped changing" heuristic that can break out while the count
+			# is still > 0 (e.g. if a cycle updates a different buffer than the one this file
+			# needs). Drain the queue to a hard zero here, once, before any file is exported, so
+			# every buffer is fully rendered (not just compiled) before export reads any texture.
+			while mm_deps.get_render_queue_size() > 0:
+				mm_deps.update()
+				await mm_deps.updated
 			var gen_stack : Array[MMGenBase] = [gen]
 			while gen_stack.size():
 				var c : MMGenBase = gen_stack.pop_back()
@@ -97,6 +111,16 @@ func _ready():
 	var args : PackedStringArray = OS.get_cmdline_args()
 	if ("--export" in args) or ("--export-material" in args):
 		print("Exporting...")
+		# MM-FORK: mm_renderer creates its RenderingDevice asynchronously on a background
+		# thread (multi_renderer.gd initialize_rendering_thread -> thread_run, fire-and-forget).
+		# In the normal GUI flow enough frames pass before anything renders that the device is
+		# always ready by the time it's needed. In CLI export mode _ready() runs immediately, so
+		# buffer shader compilation (compute_shader.gd set_shader_ext) can read
+		# mm_renderer.rendering_device before it's been assigned, causing
+		# set_shader_from_shadercode() to return false ("buffer is invalid") nondeterministically.
+		# Wait here so every buffer's shader compiles against a real device.
+		while mm_renderer.rendering_device == null:
+			await get_tree().process_frame
 		var image_size : int = 2048
 		var dir : DirAccess = DirAccess.open(".")
 		var output = []

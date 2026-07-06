@@ -557,6 +557,15 @@ func render(object: Object, output_index : int, size : int, preview : bool = fal
 func render_output_to_texture(output_index : int, size : Vector2i) -> MMTexture:
 	var context : MMGenContext = MMGenContext.new()
 	var source : ShaderCode = get_shader_code("uv", output_index, context)
+	# MM-FORK: get_shader_code() can lazily instantiate new MMGenBuffer nodes as a side effect
+	# (observed with the normal_map composite node's internal buffer), registering them with
+	# mm_deps *after* any caller-side "wait for render queue" already ran. Drain here, right
+	# after shader-code generation and before we compile/sample any buffer-backed uniforms, so
+	# a buffer created on-demand for this specific output still finishes rendering before we
+	# read it. Cheap no-op when nothing new was registered (loop condition already false).
+	while mm_deps.get_render_queue_size() > 0:
+		mm_deps.update()
+		await mm_deps.updated
 	if source.output_type == "f":
 		source.output_type = "rgba"
 	if not source.output_values.has("rgba"):
@@ -575,6 +584,14 @@ func render_output_to_texture(output_index : int, size : Vector2i) -> MMTexture:
 	var texture : MMTexture = MMTexture.new()
 	if shader_status:
 		var status = await compute_shader.render_ext([texture], size)
+		# MM-FORK: diagnostic only (not a fix) -- render_ext's return value was silently
+		# discarded here, so a failed render fell through to an empty MMTexture and later
+		# failed save_to_file() with ERR_DOES_NOT_EXIST and zero console output. Surface it.
+		if not status:
+			print("MM-FORK-DIAG render_ext failed for output_index=%d size=%s" % [output_index, str(size)])
+	else:
+		# MM-FORK: diagnostic only -- see above; this is the compile-failure sibling case.
+		print("MM-FORK-DIAG set_shader_from_shadercode failed for output_index=%d" % output_index)
 	return texture
 
 func render_output(output_index : int, size : Vector2i) -> Image:

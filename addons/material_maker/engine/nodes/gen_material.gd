@@ -719,14 +719,16 @@ func export_material(prefix : String, profile : String, size : int = 0, command_
 		match f.type:
 			"texture":
 				# Wait until the render queue is empty
-				if mm_deps.get_render_queue_size() > 0:
-					var render_queue_size : int = mm_deps.get_render_queue_size()
-					while true:
-						mm_deps.update()
-						await mm_deps.updated
-						if render_queue_size == mm_deps.get_render_queue_size():
-							break
-						render_queue_size = mm_deps.get_render_queue_size()
+				# MM-FORK: the previous "stopped changing" heuristic (compare count before/after
+				# one mm_deps.update()+await cycle, break if unchanged) could exit while
+				# get_render_queue_size() was still > 0 -- e.g. when building this entry's shader
+				# code (get_shader_code(), called just below via render_output_to_texture) lazily
+				# instantiates a new buffer (observed with normal_map's internal Buffer node),
+				# which registers *after* this wait already ran once. Loop until the count is
+				# actually zero, matching what the comment above always claimed to do.
+				while mm_deps.get_render_queue_size() > 0:
+					mm_deps.update()
+					await mm_deps.updated
 				var file_name = subst_string(f.file_name, export_context)
 				var output_index : int
 				if f.has("output"):
