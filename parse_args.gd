@@ -192,6 +192,10 @@ func _ready():
 									expanded_files.push_back("website:"+str(mi))
 			else:
 				expanded_files.push_back(f)
+		# MM-FORK: honor --size (upstream parsed it into texture_size and never used it,
+		# so every CLI export was 2048 regardless -- including a graph's own material size).
+		if texture_size > 0:
+			image_size = texture_size
 		await export_files(expanded_files, output_dir, target, output_file, image_size)
 	else:
 		var no_logo : bool = ( args.find("--no-splash") != -1 )
