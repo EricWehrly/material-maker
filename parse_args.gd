@@ -108,7 +108,12 @@ func export_files(files, output_dir, target, target_file, image_size) -> void:
 
 func _ready():
 	RenderingServer.set_default_clear_color(Color.BLACK)
-	var args : PackedStringArray = OS.get_cmdline_args()
+	# MM-FORK: CLI export never ran under Godot 4.7 (found by surfer board-materials). In 4.7,
+	# OS.get_cmdline_args() returns the FULL engine argv (e.g. ["--script", "..."]),
+	# not just the args after "--". Only get_cmdline_user_args() returns those. This
+	# file's export path assumed the old get_cmdline_args() behavior, so `--export`
+	# was never found and CLI export silently fell through to loading the GUI.
+	var args : PackedStringArray = OS.get_cmdline_user_args()
 	if ("--export" in args) or ("--export-material" in args):
 		print("Exporting...")
 		# MM-FORK: mm_renderer creates its RenderingDevice asynchronously on a background
@@ -132,25 +137,25 @@ func _ready():
 		var texture_size : int = 0
 		var files : Array[String] = []
 		var i = 1
-		while i < OS.get_cmdline_args().size():
-			match OS.get_cmdline_args()[i]:
+		while i < args.size():
+			match args[i]:
 				"-t", "--target":
 					i += 1
-					target = OS.get_cmdline_args()[i]
+					target = args[i]
 				"-o", "--output-dir":
 					i += 1
-					output_dir = OS.get_cmdline_args()[i]
+					output_dir = args[i]
 				"--output-file":
 					i += 1
-					output_file = OS.get_cmdline_args()[i]
+					output_file = args[i]
 				"--size":
 					i += 1
-					texture_size = int(OS.get_cmdline_args()[i])
+					texture_size = int(args[i])
 					if texture_size < 0:
-						#show_error("ERROR: incorrect size "+OS.get_cmdline_args()[i])
+						#show_error("ERROR: incorrect size "+args[i])
 						return
 				_:
-					files.push_back(OS.get_cmdline_args()[i])
+					files.push_back(args[i])
 			i += 1
 		print("Output dir: ", output_dir)
 		if ! dir.dir_exists(output_dir):
