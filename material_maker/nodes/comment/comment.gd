@@ -134,7 +134,7 @@ func _on_text_focus_exited():
 # Comment color
 
 func _on_change_color_pressed():
-	var light_theme = "light" in mm_globals.main_window.theme.resource_path
+	var light_theme = ThemeUtils.is_light_theme()
 	accept_event()
 	var content_scale_factor : float = mm_globals.ui_scale_factor()
 	$Popup.get_window().content_scale_factor = content_scale_factor
@@ -186,6 +186,7 @@ func _on_ColorChooser_gui_input(event: InputEvent) -> void:
 		$PopupSelector.get_window().min_size = $PopupSelector.get_window().get_contents_minimum_size() * content_scale_factor
 		$PopupSelector.get_window().position = get_screen_transform() * get_local_mouse_position()
 		var color_picker : ColorPicker = $PopupSelector/PanelContainer/ColorPicker
+		color_picker.get_window().borderless = not mm_globals.get_config("color_picker_floating")
 		$PopupSelector.about_to_popup.connect(func():
 			if mm_globals.has_config("color_picker_color_mode"):
 				color_picker.color_mode = mm_globals.get_config("color_picker_color_mode")
@@ -246,7 +247,7 @@ func _on_text_ready() -> void:
 func _notification(what: int) -> void:
 	match what:
 		NOTIFICATION_THEME_CHANGED:
-			if "classic" in mm_globals.main_window.theme.resource_path:
+			if ThemeUtils.is_classic_theme():
 				%Text.add_theme_stylebox_override("normal", StyleBoxEmpty.new())
 				%Text.add_theme_stylebox_override("read_only", StyleBoxEmpty.new())
 			else:

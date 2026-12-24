@@ -24,11 +24,14 @@ func export_files(files, output_dir, target, target_file, image_size) -> void:
 			basename = "website_"+str(asset_index)
 			var http_request : HTTPRequest = HTTPRequest.new()
 			add_child(http_request)
+			var error : Error
+			var data : String
+			var json : JSON
 			if website_materials.is_empty():
-				var error = http_request.request(MMPaths.WEBSITE_ADDRESS+"/api/getMaterials")
+				error = http_request.request(MMPaths.WEBSITE_ADDRESS+"/api/getMaterials")
 				if error == OK:
-					var data = ( await http_request.request_completed )[3].get_string_from_utf8()
-					var json = JSON.new()
+					data = ( await http_request.request_completed )[3].get_string_from_utf8()
+					json = JSON.new()
 					if json.parse(data) == OK and json.get_data() is Array:
 						website_materials = json.get_data()
 			for m in website_materials:
@@ -36,11 +39,11 @@ func export_files(files, output_dir, target, target_file, image_size) -> void:
 					mat_name = m.name
 					mat_author = m.author
 					break
-			var error = http_request.request(MMPaths.WEBSITE_ADDRESS+"/api/getMaterial?id="+str(asset_index))
+			error = http_request.request(MMPaths.WEBSITE_ADDRESS+"/api/getMaterial?id="+str(asset_index))
 			if error != OK:
 				continue
-			var data = ( await http_request.request_completed )[3].get_string_from_utf8()
-			var json : JSON = JSON.new()
+			data = ( await http_request.request_completed )[3].get_string_from_utf8()
+			json = JSON.new()
 			if json.parse(data) != OK or ! json.data is Dictionary:
 				continue
 			var parse_result : Dictionary = json.data
@@ -128,13 +131,11 @@ func _ready():
 			await get_tree().process_frame
 		var image_size : int = 2048
 		var dir : DirAccess = DirAccess.open(".")
-		var output = []
 		print("Current dir: ", dir.get_current_dir())
 		var target : String = "Godot/Godot 4 Standard"
 		#TODO: fix this
 		var output_dir : String = dir.get_current_dir()
 		var output_file : String = "%f"
-		var texture_size : int = 0
 		var files : Array[String] = []
 		var i = 1
 		while i < args.size():
@@ -150,17 +151,16 @@ func _ready():
 					output_file = args[i]
 				"--size":
 					i += 1
-					texture_size = int(args[i])
-					if texture_size < 0:
-						#show_error("ERROR: incorrect size "+args[i])
+					image_size = int(args[i])
+					if image_size < 0:
+						show_error("ERROR: incorrect size "+args[i])
 						return
 				_:
 					files.push_back(args[i])
 			i += 1
 		print("Output dir: ", output_dir)
 		if ! dir.dir_exists(output_dir):
-			show_error("ERROR: Output directory '%s' does not exist" % output_dir)
-			return
+			dir.make_dir(output_dir)
 		var expanded_files = []
 		for f : String in files:
 			var basedir : String = f.get_base_dir()
@@ -181,21 +181,17 @@ func _ready():
 						file_name = dir.get_next()
 			elif f.begins_with("website:"):
 				for m : String in f.right(-8).split(","):
-					var range : PackedStringArray = m.split("-")
-					match range.size():
+					var index_range : PackedStringArray = m.split("-")
+					match index_range.size():
 						1:
 							if m.is_valid_int():
 								expanded_files.push_back("website:"+m)
 						2:
-							if range[0].is_valid_int() and range[1].is_valid_int():
-								for mi in range(range[0].to_int(), range[1].to_int()+1):
+							if index_range[0].is_valid_int() and index_range[1].is_valid_int():
+								for mi in range(index_range[0].to_int(), index_range[1].to_int()+1):
 									expanded_files.push_back("website:"+str(mi))
 			else:
 				expanded_files.push_back(f)
-		# MM-FORK: honor --size (upstream parsed it into texture_size and never used it,
-		# so every CLI export was 2048 regardless -- including a graph's own material size).
-		if texture_size > 0:
-			image_size = texture_size
 		await export_files(expanded_files, output_dir, target, output_file, image_size)
 	else:
 		var no_logo : bool = ( args.find("--no-splash") != -1 )

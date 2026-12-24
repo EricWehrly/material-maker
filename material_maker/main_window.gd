@@ -1,3 +1,4 @@
+
 extends Control
 
 var quitting : bool = false
@@ -51,11 +52,9 @@ const RECENTS_MENU_CLEAR = 1001
 const MENU_SAVE_PRESET : int = 1002
 const MENU_MANAGE_PRESETS : int = 1003
 
-const THEMES = ["Default Dark", "Default Light", "Classic"]
-
 const MENU : Array[Dictionary] = [
 	{ menu="File/New material", command="new_material", shortcut="Control+N" },
-	{ menu="File/New paint project", command="new_paint_project", shortcut="Control+Shift+N", not_in_ports=["HTML5"] },
+	{ menu="File/New paint project (Experimental)", command="new_paint_project", shortcut="Control+Shift+N", not_in_ports=["HTML5"] },
 	{ menu="File/Load", command="load_project", shortcut="Control+O" },
 	{ menu="File/Load material from website", command="load_material_from_website" },
 	{ menu="File/Load recent", submenu="load_recent", standalone_only=true, not_in_ports=["HTML5"] },
@@ -88,9 +87,10 @@ const MENU : Array[Dictionary] = [
 	{ menu="Edit/Select Sources", command="edit_select_sources", shortcut="Control+L" },
 	{ menu="Edit/Select Targets", command="edit_select_targets", shortcut="Control+Shift+L" },
 	{ menu="Edit/-" },
-	{ menu="Edit/Align Start", command="edit_align_start", shortcut="Control+BRACKETLEFT" },
-	{ menu="Edit/Align Center", command="edit_align_center", shortcut="Control+BACKSLASH" },
-	{ menu="Edit/Align End", command="edit_align_end", shortcut="Control+BRACKETRIGHT" },
+	{ menu="Edit/Align Top", command="edit_align_top", shortcut="Shift+W" },
+	{ menu="Edit/Align Start", command="edit_align_start", shortcut="Shift+A" },
+	{ menu="Edit/Align End", command="edit_align_end", shortcut="Shift+D" },
+	{ menu="Edit/Straighten Connections", command="edit_straighten_connections", shortcut="Q" },
 	{ menu="Edit/-" },
 	{ menu="Edit/Load Selection", command="edit_load_selection", not_in_ports=["HTML5"] },
 	{ menu="Edit/Save Selection", command="edit_save_selection", not_in_ports=["HTML5"] },
@@ -343,6 +343,10 @@ func on_config_changed() -> void:
 
 	if not get_window().gui_embed_subwindows:
 		get_window().gui_embed_subwindows = mm_globals.get_config("ui_single_window_mode")
+	
+	# set custom theme
+	if mm_globals.config.get_value("window", "theme", "default dark") == "custom":
+		change_theme("custom")
 
 func get_panel(panel_name : String) -> Control:
 	return layout.get_panel(panel_name)
@@ -521,6 +525,7 @@ func export_material(file_path : String, profile : String) -> void:
 	mm_globals.config.set_value("path", export_profile_config_key(profile), file_path.get_base_dir())
 	var export_prefix = file_path.trim_suffix("."+file_path.get_extension())
 	project.export_material(export_prefix, profile)
+	mm_steam.unlock_achievement("ACH_MATERIALIZED")
 
 func export_again_is_disabled() -> bool:
 	var project = get_current_project()
@@ -584,7 +589,7 @@ func create_menu_export_material(menu : MMMenuManager.MenuBase, prefix : String 
 		@warning_ignore("int_as_enum_without_match")
 		menu.add_item("Quick Export", MENU_QUICK_EXPORT, KEY_MASK_CTRL | KEY_MASK_SHIFT | KEY_E )
 
-func _on_ExportMaterial_id_pressed(id) -> void:
+func _on_ExportMaterial_id_pressed(id : int) -> void:
 	if id == MENU_QUICK_EXPORT:
 		quick_export()
 		return
@@ -601,7 +606,7 @@ func _on_ExportMaterial_id_pressed(id) -> void:
 	if export_extension == "":
 		export_material("", profile)
 	else:
-		var dialog = preload("res://material_maker/windows/file_dialog/file_dialog.tscn").instantiate()
+		var dialog : FileDialog = preload("res://material_maker/windows/file_dialog/file_dialog.tscn").instantiate()
 		dialog.min_size = Vector2(500, 500)
 		dialog.access = FileDialog.ACCESS_FILESYSTEM
 		dialog.file_mode = FileDialog.FILE_MODE_SAVE_FILE
@@ -610,45 +615,57 @@ func _on_ExportMaterial_id_pressed(id) -> void:
 		if last_profile_name_slash != -1:
 			profile_name = profile_name.right(-(last_profile_name_slash+1))
 		dialog.add_filter("*."+export_extension+";"+profile_name+" Material")
-		var last_export_path = material_node.get_export_path(profile)
+		var last_export_path : String = material_node.get_export_path(profile)
 		if last_export_path != "":
 			dialog.current_path = last_export_path
 		else:
-			var config_key = export_profile_config_key(profile)
+			var config_key : String = export_profile_config_key(profile)
 			dialog.current_dir = mm_globals.config.get_value("path", config_key, mm_globals.get_home_directory())
+
+		# pre-fill material export filename from project filename
+		var graph : MMGraphEdit = get_current_graph_edit()
+		if not graph.save_path.is_empty():
+			dialog.current_file = graph.save_path.get_basename().get_file()
+		else:
+			dialog.current_file = tr("unnamed")
+
 		add_child(dialog)
-		var files = await dialog.select_files()
+		var files : Array = await dialog.select_files()
 		if files.size() > 0:
 			export_material(files[0], profile)
 
 func create_menu_set_theme(menu : MMMenuManager.MenuBase) -> void:
 	menu.clear()
-	for t in THEMES:
+	for t in ThemeUtils.THEMES:
 		menu.add_item(t)
 	menu.connect_id_pressed(self._on_SetTheme_id_pressed)
 
-func change_theme(theme_name) -> void:
-	if not ResourceLoader.exists("res://material_maker/theme/"+theme_name+".tres"):
-		theme_name = "default dark"
-	var _theme = load("res://material_maker/theme/"+theme_name+".tres")
-	if _theme == theme:
+func change_theme(theme_name : String) -> void:
+	ThemeUtils.set_theme(theme_name)
+	var _theme
+	if theme_name == "custom":
+		if ThemeUtils.did_custom_params_change():
+			_theme = ThemeUtils.generate_custom_theme()
+	else:
+		ThemeUtils.clear_custom_params()
+		if not ResourceLoader.exists("res://material_maker/theme/"+theme_name+".tres"):
+			theme_name = "default dark"
+		_theme = load("res://material_maker/theme/"+theme_name+".tres")
+
+	if _theme == theme or _theme == null: 
 		return
+
 	if _theme is EnhancedTheme:
 		_theme.update()
-	await get_tree().process_frame
+
 	theme = _theme
-	if "classic" in theme_name:
-		RenderingServer.set_default_clear_color(Color(0.14, 0.17,0.23))
-	else:
-		RenderingServer.set_default_clear_color(
-				Color("4d4d4d") if "light" in theme_name else Color("1f1f1f"))
+	ThemeUtils.setup_clear_color()
 	$NodeFactory.on_theme_changed()
 
-func _on_SetTheme_id_pressed(id) -> void:
-	var theme_name : String = THEMES[id].to_lower()
+func _on_SetTheme_id_pressed(id : int) -> void:
+	var theme_name : String = ThemeUtils.THEMES[id].to_lower()
 	change_theme(theme_name)
 	mm_globals.config.set_value("window", "theme", theme_name)
-
 
 func create_menu_show_panels(menu : MMMenuManager.MenuBase) -> void:
 	menu.clear()
@@ -656,6 +673,8 @@ func create_menu_show_panels(menu : MMMenuManager.MenuBase) -> void:
 	for i in range(panels.size()):
 		menu.add_check_item(panels[i], i)
 		menu.set_item_checked(i, layout.is_panel_visible(panels[i]))
+		if current_mode:
+			menu.set_item_disabled(i, panels[i] in layout.HIDE_PANELS[current_mode])
 	menu.connect_id_pressed(self._on_ShowPanels_id_pressed)
 
 func create_menu_panels_preset(menu : MMMenuManager.MenuBase) -> void:
@@ -863,6 +882,8 @@ func load_material_from_website() -> void:
 	var new_generator = await mm_loader.create_gen(result)
 	graph_edit.set_new_generator(new_generator)
 	hierarchy.update_from_graph_edit(graph_edit)
+	mm_steam.unlock_achievement("ACH_COMMUNITY_CHEST")
+
 
 func save_project(project : Control = null) -> bool:
 	if project == null:
@@ -1006,6 +1027,7 @@ func edit_select_sources_is_disabled() -> bool:
 
 func edit_select_sources() -> void:
 	edit_select_connected("to_node", "from_node")
+	mm_steam.unlock_achievement("ACH_UPSTREAM_DOWNSTREAM")
 
 func edit_select_targets_is_disabled() -> bool:
 	var graph_edit : MMGraphEdit = get_current_graph_edit()
@@ -1013,6 +1035,7 @@ func edit_select_targets_is_disabled() -> bool:
 
 func edit_select_targets() -> void:
 	edit_select_connected("from_node", "to_node")
+	mm_steam.unlock_achievement("ACH_UPSTREAM_DOWNSTREAM")
 
 func edit_duplicate_is_disabled() -> bool:
 	return edit_cut_is_disabled()
@@ -1061,33 +1084,24 @@ func edit_preferences() -> void:
 	dialog.edit_preferences(mm_globals.config)
 
 func edit_align_start() -> void:
-	var nodes : Array = get_current_graph_edit().get_selected_nodes()
-	var min_offset : float = INF
-
-	for node : GraphElement in nodes:
-		min_offset = min(min_offset, node.position_offset.x)
-	for node : GraphElement in nodes:
-		node.position_offset.x = min_offset
-
-func edit_align_center() -> void:
-	var nodes : Array = get_current_graph_edit().get_selected_nodes()
-	var min_offset : float = INF
-	var max_offset : float = -INF
-
-	for node : GraphElement in nodes:
-		max_offset = max(max_offset, node.position_offset.x + node.size.x)
-		min_offset = min(min_offset, node.position_offset.x)
-	for node : GraphElement in nodes:
-		node.position_offset.x = (max_offset + min_offset) * 0.5 - (node.size.x * 0.5)
+	var graph_edit : MMGraphEdit = get_current_graph_edit()
+	if graph_edit != null:
+		graph_edit.align_start()
 
 func edit_align_end() -> void:
-	var nodes : Array = get_current_graph_edit().get_selected_nodes()
-	var max_offset : float = -INF
+	var graph_edit : MMGraphEdit = get_current_graph_edit()
+	if graph_edit != null:
+		graph_edit.align_end()
 
-	for node : GraphElement in nodes:
-		max_offset = max(max_offset, node.position_offset.x + node.size.x)
-	for node : GraphElement in nodes:
-		node.position_offset.x = max_offset - node.size.x
+func edit_align_top() -> void:
+	var graph_edit : MMGraphEdit = get_current_graph_edit()
+	if graph_edit != null:
+		graph_edit.align_top()
+
+func edit_straighten_connections() -> void:
+	var graph_edit : MMGraphEdit = get_current_graph_edit()
+	if graph_edit != null:
+		graph_edit.straighten_connections()
 
 func view_center() -> void:
 	var graph_edit : MMGraphEdit = get_current_graph_edit()
@@ -1125,6 +1139,7 @@ func frame_nodes() -> void:
 			# Avoid calling resize twice
 			if not mm_globals.get_config("auto_size_comment"):
 				nodes[0].resize_to_selection()
+			await get_tree().process_frame
 			nodes[0].selected = true
 		graph_edit.undoredo.end_group()
 
@@ -1134,6 +1149,7 @@ func make_selected_nodes_editable() -> void:
 		for n in selected_nodes:
 			if n.generator.toggle_editable() and n.has_method("update_node"):
 				n.update_node()
+		mm_steam.unlock_achievement("ACH_TINKERER")
 
 func create_menu_add_to_library(menu : MMMenuManager.MenuBase, manager, function) -> void:
 	menu.clear()
@@ -1158,6 +1174,7 @@ func add_selection_to_library(index: int, should_ask_item_name: bool = true, upd
 		dialog.content_scale_factor = mm_globals.ui_scale_factor()
 		dialog.min_size = Vector2(250, 90) * dialog.content_scale_factor
 		add_child(dialog)
+		current_item_name = selected_nodes[0].title
 		var status = await dialog.enter_text("New library element", "Select a name for the new library element", current_item_name)
 		if ! status.ok:
 			return
@@ -1176,6 +1193,7 @@ func add_selection_to_library(index: int, should_ask_item_name: bool = true, upd
 		image = result.get_image()
 		result.release(self)
 	node_library_manager.add_item_to_library(index, current_item_name, image, data)
+	mm_steam.unlock_achievement("ACH_KITBASHER")
 
 func create_menu_add_brush_to_library(menu : MMMenuManager.MenuBase) -> void:
 	create_menu_add_to_library(menu, brush_library_manager, "add_brush_to_library")
@@ -1238,6 +1256,8 @@ func show_doc() -> void:
 	var doc_dir = get_doc_dir()
 	if doc_dir != "":
 		OS.shell_open(doc_dir+"/index.html")
+		mm_steam.unlock_achievement("ACH_RTFM")
+
 
 func show_doc_is_disabled() -> bool:
 	return get_doc_dir() == ""
@@ -1266,7 +1286,13 @@ func about() -> void:
 	about_box.popup_centered()
 
 func show_example_projects() -> void:
-	OS.shell_open(ProjectSettings.globalize_path("res://material_maker/examples"))
+	var base_dir : String = MMPaths.get_resource_dir().replace("\\", "/")
+	var release_examples_path : String = base_dir.path_join("examples")
+	var devel_examples_path : String = ProjectSettings.globalize_path("res://material_maker/examples")
+	for p in [ release_examples_path, devel_examples_path ]:
+		if DirAccess.dir_exists_absolute(p):
+			OS.shell_open(p)
+			return
 
 # Preview
 
@@ -1361,6 +1387,9 @@ func _notification(what : int) -> void:
 			OS.low_processor_usage_mode_sleep_usec = (1.0 / clamp(mm_globals.get_config("fps_limit"), FPS_LIMIT_MIN, FPS_LIMIT_MAX)) * 1_000_000
 		NOTIFICATION_WM_ABOUT:
 			about.call_deferred()
+		NOTIFICATION_THEME_CHANGED:
+			%ConsoleButton.texture_normal = get_theme_icon("console", "MM_Icons")
+			%ClearConsoleButton.texture_normal = get_theme_icon("clean", "MM_Icons")
 
 func on_close_requested():
 	await get_tree().process_frame
@@ -1372,7 +1401,10 @@ func dim_window() -> void:
 	modulate = Color(0.5, 0.5, 0.5)
 
 func generate_screenshots():
-	var result = await library.generate_screenshots(get_current_graph_edit())
+	var graph : MMGraphEdit = get_current_graph_edit()
+	graph.get_node("node_Material").position_offset = Vector2(-300, 0)
+	var result : int = await library.generate_node_screenshots(graph)
+	result += await library.generate_material_screenshots(graph)
 	print(result)
 
 func generate_graph_screenshot():
@@ -1394,7 +1426,7 @@ func generate_graph_screenshot():
 	graph_edit.zoom = 1
 	await get_tree().process_frame
 	var graph_edit_rect = graph_edit.get_global_rect()
-	var scale_factor : float = mm_globals.ui_scale_factor()
+	var scale_factor : float = get_tree().root.content_scale_factor
 	graph_edit_rect = Rect2(graph_edit_rect.position+Vector2(15, 80), graph_edit_rect.size-Vector2(25, 90))
 	graph_edit_rect = Rect2(scale_factor*graph_edit_rect.position, scale_factor*graph_edit_rect.size)
 	var graph_rect = null
@@ -1421,6 +1453,7 @@ func generate_graph_screenshot():
 	graph_edit.zoom = save_zoom
 	image.save_png(files[0])
 	graph_edit.minimap_enabled = minimap_save
+	mm_steam.unlock_achievement("ACH_FAMILY_PORTRAIT")
 
 # Handle dropped files
 
@@ -1482,6 +1515,8 @@ func set_tip_text(tip : String, timeout : float = 0.0, priority: int = 0):
 	tip = tip.replace("#LMB", "[img]res://material_maker/icons/lmb.tres[/img]")
 	tip = tip.replace("#RMB", "[img]res://material_maker/icons/rmb.tres[/img]")
 	tip = tip.replace("#MMB", "[img]res://material_maker/icons/mmb.tres[/img]")
+	tip = tip.replace("#LEFT", "[img]res://material_maker/icons/left_arrow.tres[/img]")
+	tip = tip.replace("#RIGHT", "[img]res://material_maker/icons/right_arrow.tres[/img]")
 	if priority >= tip_priority:
 		tip_priority = priority
 		$VBoxContainer/StatusBar/HBox/Tip.text = tip
@@ -1499,8 +1534,8 @@ func _on_Tip_Timer_timeout():
 # Add dialog
 
 func add_dialog(dialog : Window):
-	var background : ColorRect = load("res://material_maker/darken.tscn").instantiate()
 	if mm_globals.get_config("dialog_dim_background"):
+		var background : ColorRect = load("res://material_maker/darken.tscn").instantiate()
 		add_child(background)
 		dialog.tree_exited.connect(background.queue_free)
 	add_child(dialog)
@@ -1541,7 +1576,3 @@ func draw_children(p, x):
 
 func _draw_debug():
 	draw_children(self, get_global_mouse_position())
-
-
-func _on_console_resizer_container_mouse_entered() -> void:
-	pass # Replace with function body.

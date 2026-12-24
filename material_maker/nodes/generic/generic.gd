@@ -10,6 +10,9 @@ var preview : ColorRect
 var preview_timer : Timer = Timer.new()
 var generic_button : TextureButton
 
+## Metadata references for remote-annotated controls
+var remote_linked_meta : Dictionary[String, Dictionary]
+
 const SETTINGS_NODE_CLOSE_BUTTON := "node_close_button"
 
 const GENERIC_ICON : Texture2D = preload("res://material_maker/icons/add_generic.tres")
@@ -18,6 +21,14 @@ const GENERIC_ICON : Texture2D = preload("res://material_maker/icons/add_generic
 func _ready() -> void:
 	super._ready()
 	add_to_group("updated_from_locale")
+	
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_PREDELETE:
+		if is_instance_valid(preview_timer):
+			preview_timer.stop()
+			preview_timer.queue_free()
+		if is_instance_valid(preview):
+			preview.queue_free()
 
 func init_buttons():
 	super.init_buttons()
@@ -133,7 +144,7 @@ static func update_control_from_parameter(parameter_controls : Dictionary, p : S
 			o.color = MMType.deserialize_value(v)
 		elif o is Control and o.scene_file_path == "res://material_maker/widgets/file_picker_button/file_picker_button.tscn":
 			o.path = v
-		elif o is Control and o.scene_file_path == "res://material_maker/widgets/image_picker_button/image_picker_button.tscn":
+		elif o is ImagePickerButton:
 			o.do_set_image_path(v)
 		elif o is Control and o.scene_file_path == "res://material_maker/widgets/gradient_editor/gradient_edit.tscn":
 			var gradient : MMGradient = MMGradient.new()
@@ -196,7 +207,7 @@ static func initialize_controls_from_generator(control_list, gen, object) -> voi
 			o.connect("color_changed_undo",Callable(object,"_on_color_changed").bind( o.name ))
 		elif o is Control and o.scene_file_path == "res://material_maker/widgets/file_picker_button/file_picker_button.tscn":
 			o.connect("file_selected",Callable(object,"_on_file_changed").bind( o.name ))
-		elif o is Control and o.scene_file_path == "res://material_maker/widgets/image_picker_button/image_picker_button.tscn":
+		elif o is ImagePickerButton:
 			o.connect("on_file_selected",Callable(object,"_on_file_changed").bind( o.name ))
 		elif o is Control and o.scene_file_path == "res://material_maker/widgets/gradient_editor/gradient_edit.tscn":
 			o.connect("updated",Callable(object,"_on_gradient_changed").bind( o.name ))
@@ -289,7 +300,7 @@ static func get_parameter_tooltip(p : Dictionary, parameter_value = null) -> Str
 	return wrap_string(tooltip)
 
 static func create_parameter_control(p : Dictionary, accept_float_expressions : bool) -> Control:
-	var control = null
+	var control : Control = null
 	if !p.has("type"):
 		return null
 	if p.type == "float":
@@ -307,6 +318,7 @@ static func create_parameter_control(p : Dictionary, accept_float_expressions : 
 		control.min_size = p.first
 		control.max_size = p.last
 		control.size_value = p.first if !p.has("default") else p.default
+		control.add_theme_font_size_override("font_size", 13)
 	elif p.type == "enum":
 		control = preload("res://material_maker/widgets/option_edit/option_edit.tscn").instantiate()
 		for i in range(p.values.size()):
@@ -315,6 +327,7 @@ static func create_parameter_control(p : Dictionary, accept_float_expressions : 
 			control.selected = 0 if !p.has("default") else p.default
 		control.custom_minimum_size.x = 80
 		control.fit_to_longest_item = false
+		control.add_theme_font_size_override("font_size", 13)
 	elif p.type == "boolean":
 		control = CheckBox.new()
 		control.theme_type_variation = "MM_NodeCheckbox"
@@ -327,6 +340,7 @@ static func create_parameter_control(p : Dictionary, accept_float_expressions : 
 		control.custom_minimum_size.x = 80
 	elif p.type == "curve":
 		control = preload("res://material_maker/widgets/curve_edit/curve_edit.tscn").instantiate()
+		control.custom_minimum_size.y = 22
 	elif p.type == "polygon":
 		control = preload("res://material_maker/widgets/polygon_edit/polygon_edit.tscn").instantiate()
 	elif p.type == "polyline":
@@ -340,16 +354,18 @@ static func create_parameter_control(p : Dictionary, accept_float_expressions : 
 		control = preload("res://material_maker/widgets/lattice_edit/lattice_edit.tscn").instantiate()
 	elif p.type == "string":
 		control = TextLineEdit.new()
-		control.custom_minimum_size.x = 80
+		control.custom_minimum_size = Vector2(80, 22)
+		control.add_theme_font_size_override("font_size", 13)
 	elif p.type == "image_path":
 		control = preload("res://material_maker/widgets/image_picker_button/image_picker_button.tscn").instantiate()
 	elif p.type == "file":
 		control = preload("res://material_maker/widgets/file_picker_button/file_picker_button.tscn").instantiate()
-		control.custom_minimum_size.x = 80
+		control.custom_minimum_size = Vector2(80, 22)
 		if p.has("filters"):
 			for f in p.filters:
 				control.add_filter(f)
 	control.tooltip_text = get_parameter_tooltip(p)
+	MMGraphNodeRemote.setup_linked_control_callbacks(control, true)
 	return control
 
 func save_preview_widget() -> void:
@@ -429,6 +445,7 @@ func update_node() -> void:
 	var minimum_line_height = get_theme_constant("minimum_line_height", "MM_Node") if has_theme_constant("minimum_line_height", "MM_Node") else 25
 	# Clean node
 	clear_all_slots()
+	save_remote_metadata()
 	save_preview_widget()
 	for c in get_children():
 		remove_child(c)
@@ -511,6 +528,7 @@ func update_node() -> void:
 				var label : String = p.name
 				var first : bool = true
 				control.name = label
+				restore_remote_metadata(control)
 				controls[control.name] = control
 				if p.has("label"):
 					label = p.label
@@ -704,6 +722,8 @@ func _input(_event:InputEvent) -> void:
 			# control that has been created recently
 			if preview_parent:
 				preview_parent.move_child(preview, preview_parent.get_child_count()-1)
+			if not preview_timer.is_stopped():
+				await preview_timer.timeout
 			preview.visible = true
 
 
@@ -713,3 +733,18 @@ func update_from_locale() -> void:
 
 func _on_minimum_size_changed() -> void:
 	size = get_combined_minimum_size()
+
+## Save metadata references for remote-annotated controls
+func save_remote_metadata() -> void:
+	for c in controls:
+		if is_instance_valid(controls[c]) and controls[c].has_meta("linked_parameters"):
+			if not remote_linked_meta.has(c):
+				remote_linked_meta[c] = {}
+			remote_linked_meta[c].linked_parameters = controls[c].get_meta("linked_parameters")
+
+## Restore remote annotations
+func restore_remote_metadata(control : Control) -> void:
+	if remote_linked_meta.has(control.name):
+		control.set_meta("linked_parameters", remote_linked_meta[control.name].linked_parameters)
+	else:
+		MMGraphNodeRemote.setup_linked_control_callbacks(control, false)

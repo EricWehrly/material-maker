@@ -58,11 +58,19 @@ const DEFAULT_CONFIG : Dictionary = {
 	ui_use_native_file_dialogs = true,
 	win_tablet_driver = 0,
 	dialog_dim_background = true,
-	node_minimize_button = false,
-	node_close_button = false,
 	ui_single_window_mode = false,
 	add_node_popup_sort = SortMenu.Sorting.QUALITY_DESCENDING,
-	aperture_label_position = 0
+	aperture_label_position = 0,
+	node_minimize_button = true,
+	node_close_button = true,
+	ui_field_sensitivity = 1.0,
+	color_picker_floating = false,
+	custom_theme_base_color = Color(0.22, 0.243, 0.294),
+	custom_theme_accent_color = Color(0.702, 0.631, 1.0),
+	custom_theme_contrast = 0.8,
+	ui_3d_preview_generated_mesh = true,
+	nearest_filter_reference = false,
+	sub_node_items = [],
 }
 
 
@@ -235,3 +243,6 @@ func ui_scale_factor() -> float:
 	if get_tree().root.gui_embed_subwindows:
 		return 1.0
 	return get_tree().root.content_scale_factor
+
+func is_custom_theme() -> bool:
+	return config.get_value("window", "theme") == "custom"

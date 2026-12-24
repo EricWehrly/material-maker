@@ -25,6 +25,7 @@ func _on_UploadDialog_popup_hide() -> void:
 
 func ask(data : Dictionary) -> Dictionary:
 	size = $MarginContainer.get_combined_minimum_size()
+	content_scale_factor = mm_globals.ui_scale_factor()
 	mm_globals.main_window.add_dialog(self)
 	if data.type == "node":
 		asset_target.visible = false
@@ -63,7 +64,7 @@ func ask(data : Dictionary) -> Dictionary:
 	return {}
 
 func _on_MarginContainer_minimum_size_changed():
-	size = $MarginContainer.get_minimum_size() * get_tree().root.content_scale_factor
+	size = $MarginContainer.get_minimum_size() * mm_globals.ui_scale_factor()
 
 func validate_form():
 	var valid = true

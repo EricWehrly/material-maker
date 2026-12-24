@@ -82,12 +82,6 @@ func _ready() -> void:
 		add_valid_connection_type(42, t)
 	node_popup.about_to_popup.connect(func(): valid_drag_cut_entry = false)
 
-	# workaround for godot issue 120454
-	for node in get_children(true):
-		if "GraphEditFilter" in node.name:
-			node.get_child(0).use_parent_material = false
-			break
-
 func _exit_tree():
 	remove_crash_recovery_file()
 
@@ -99,14 +93,6 @@ func get_project_type() -> String:
 func get_graph_edit():
 	return self
 
-
-func do_zoom(factor : float):
-	accept_event()
-	var old_zoom : float = zoom
-	zoom *= factor
-	var global_mouse_position = offset_from_global_position(get_global_transform() * get_local_mouse_position())
-	await get_tree().process_frame
-	scroll_offset += (zoom/old_zoom-1.0)*old_zoom*global_mouse_position
 
 var port_click_node : GraphNode
 var port_click_port_index : int = -1
@@ -243,20 +229,7 @@ func _gui_input(event) -> void:
 		if selected_nodes.size() == 1 and selected_nodes[0].generator is MMGenGraph:
 			update_view(selected_nodes[0].generator)
 	elif event is InputEventMouseButton:
-		# reverted to default GraphEdit behavior
-		if false and event.button_index == MOUSE_BUTTON_WHEEL_UP and event.is_pressed():
-			if event.control:
-				event.control = false
-			elif !event.shift_pressed:
-				event.control = true
-				do_zoom(1.1)
-		elif false and event.button_index == MOUSE_BUTTON_WHEEL_DOWN and event.is_pressed():
-			if event.control:
-				event.control = false
-			elif !event.shift_pressed:
-				event.control = true
-				do_zoom(1.0/1.1)
-		elif event.button_index == MOUSE_BUTTON_RIGHT and event.is_pressed():
+		if event.button_index == MOUSE_BUTTON_RIGHT and event.is_pressed():
 			valid_drag_cut_entry = true
 			if event.is_command_or_control_pressed() and event.shift_pressed:
 				create_portals()
@@ -307,12 +280,6 @@ func _gui_input(event) -> void:
 					minimize_selection()
 				KEY_DELETE,KEY_BACKSPACE,KEY_X:
 					remove_selection()
-				KEY_C:
-					if OS.get_name() == "macOS":
-						center_view()
-				KEY_MASK_ALT | KEY_S:
-					if OS.get_name() == "macOS":
-						swap_node_inputs()
 				KEY_LEFT:
 					scroll_offset.x -= 0.5*size.x
 					accept_event()
@@ -335,6 +302,26 @@ func _gui_input(event) -> void:
 				_ when event.unicode >= KEY_0 and event.unicode <= KEY_9:
 					if get_nodes_under_mouse().is_empty():
 						quick_bar_shortcuts(event)
+
+			# macOS global menu does not support single-key accelerators
+			# and they also require Cmd/Ctrl to be present in them to work
+			# see https://github.com/godotengine/godot/issues/108622
+			# As a workaround the menu items are invoked here
+			if OS.get_name() == "macOS":
+				match scancode_with_modifiers:
+					KEY_C:
+						center_view()
+					KEY_MASK_ALT | KEY_S:
+						swap_node_inputs()
+					KEY_Q:
+						straighten_connections()
+					KEY_MASK_SHIFT | KEY_W:
+						align_top()
+					KEY_MASK_SHIFT | KEY_A:
+						align_start()
+					KEY_MASK_SHIFT | KEY_D:
+						align_end()
+
 		match event.get_keycode():
 			KEY_SHIFT, KEY_CTRL, KEY_ALT:
 				var found_tip : bool = false
@@ -387,7 +374,7 @@ func _gui_input(event) -> void:
 			scroll_offset -= event.relative
 			accept_event()
 		else:
-			if not has_grab:
+			if not (has_grab or drag_cut_line.size()):
 				Input.set_custom_mouse_cursor(null)
 			lasso_points.clear()
 			queue_redraw()
@@ -510,6 +497,7 @@ func on_connect_node(from : String, from_slot : int, to : String, to_slot : int)
 		for n in [ from_node, to_node ]:
 			if n.has_method("on_connections_changed"):
 				n.on_connections_changed()
+	mm_steam.increase_stat("stat_connections")
 
 func do_disconnect_node(from : String, from_slot : int, to : String, to_slot : int) -> bool:
 	var from_node : MMGraphNodeMinimal = get_node(from)
@@ -592,8 +580,6 @@ func update_tab_title() -> void:
 	var title = "[unnamed]"
 	if not save_path.is_empty():
 		title = save_path.right(-(save_path.rfind("/")+1))
-		if generator:
-			generator.set_meta("file_path", title)
 	if need_save:
 		title += " *"
 	if get_parent().has_method("set_tab_title"):
@@ -738,6 +724,12 @@ func do_create_nodes(data, nodes_position : Vector2 = Vector2(0, 0)) -> Array:
 	if data.has("nodes") and typeof(data.nodes) == TYPE_ARRAY and data.has("connections") and typeof(data.connections) == TYPE_ARRAY:
 		var new_stuff = await mm_loader.add_to_gen_graph(generator, data.nodes, data.connections, nodes_position)
 		var return_value = update_graph(new_stuff.generators, new_stuff.connections)
+		if new_stuff.generators.size() == 1:
+			if new_stuff.generators[0] is MMGenMeshMap:
+				mm_steam.unlock_achievement("ACH_BAKE_IT_TILL_YOU_MAKE_IT")
+			elif new_stuff.generators[0] is MMGenDebug:
+				mm_steam.unlock_achievement("ACH_UNDER_THE_HOOD")
+		mm_steam.increase_stat("stat_nodes", new_stuff.generators.size())
 		return return_value
 	return []
 
@@ -830,10 +822,24 @@ func load_from_recovery(filename) -> bool:
 
 # Save
 
+func generate_project_thumbnail() -> String:
+	var preview_vp : SubViewport
+	if not has_node("PreviewViewport"):
+		preview_vp = load("res://material_maker/tools/share/preview_viewport.tscn").instantiate()
+		add_child(preview_vp)
+	else:
+		preview_vp = get_node("PreviewViewport")
+	await mm_globals.main_window.update_preview_3d([preview_vp])
+	var preview : ImageTexture = await preview_vp.get_preview(0)
+	var img : Image = preview.get_image()
+	@warning_ignore("integer_division")
+	img.resize(48, 48 * preview.get_height() / preview.get_width(), Image.INTERPOLATE_LANCZOS)
+	return Marshalls.raw_to_base64(img.save_webp_to_buffer(true))
+
 func save() -> bool:
 	var status = false
 	if save_path != "":
-		status = save_file(save_path)
+		status = await save_file(save_path)
 	else:
 		status = await save_as()
 	return status
@@ -844,7 +850,7 @@ func save_as() -> bool:
 		add_child(dialog)
 		var status = await dialog.enter_text("Save", "Select a file name", save_path.get_file() if save_path != null else "")
 		if status.ok:
-			if save_file(status.text.get_file().get_basename()+".ptex"):
+			if await save_file(status.text.get_file().get_basename()+".ptex"):
 				top_generator.emit_signal("hierarchy_changed")
 	else:
 		var dialog = preload("res://material_maker/windows/file_dialog/file_dialog.tscn").instantiate()
@@ -856,16 +862,18 @@ func save_as() -> bool:
 		dialog.current_dir = mm_globals.config.get_value("path", "project", mm_globals.get_home_directory())
 		var files = await dialog.select_files()
 		if files.size() == 1:
-			if save_file(files[0]):
+			if await save_file(files[0]):
 				main_window.add_recent(save_path)
 				mm_globals.config.set_value("path", "project", save_path.get_base_dir())
 				top_generator.emit_signal("hierarchy_changed")
 				return true
 	return false
 
-func save_file(filename:String) -> bool:
+func save_file(filename : String) -> bool:
+	generator.set_meta("file_path", filename)
 	mm_loader.current_project_path = filename.get_base_dir()
 	var data = top_generator.serialize()
+	data["project_thumbnail"] = await generate_project_thumbnail()
 	mm_loader.current_project_path = ""
 	var e: Error
 	if OS.get_name() == "HTML5":
@@ -957,10 +965,12 @@ func remove_selection() -> void:
 	undoredo_create_step("Delete nodes", generator.get_hier_name(), prev, next)
 
 func minimize_selection() -> void:
+	undoredo.start_group()
 	for c in get_children():
 		if c is GraphElement and c.selected:
 			if c.has_method("on_minimize_pressed"):
 				c.on_minimize_pressed()
+	undoredo.end_group()
 
 # Maybe move this to gen_graph...
 func serialize_selection(nodes = [], with_inputs : bool = false) -> Dictionary:
@@ -1010,12 +1020,14 @@ func do_paste(data) -> void:
 	var node_position = scroll_offset+0.5*size
 	if Rect2(Vector2(0, 0), size).has_point(get_local_mouse_position()):
 		node_position = offset_from_global_position(get_global_mouse_position())
+	var new_nodes = await create_nodes(data, node_position)
 	for c in get_children():
 		if c is GraphElement:
 			c.selected = false
-	var new_nodes = await create_nodes(data, node_position)
 	if new_nodes != null:
 		for c in new_nodes:
+			if c is MMGraphComment:
+				await get_tree().process_frame
 			c.selected = true
 
 func paste() -> void:
@@ -1118,6 +1130,7 @@ func create_subgraph() -> void:
 	undoredo_create_step("Create subgraph", generator.get_hier_name(), prev, next)
 	if subgraph != null:
 		update_view(subgraph)
+		mm_steam.unlock_achievement("ACH_INCEPTION")
 
 
 func _on_ButtonShowTree_pressed() -> void:
@@ -1192,7 +1205,7 @@ func get_current_preview(slot : int = 0) -> Preview:
 	return current_preview[slot]
 
 
-func set_current_preview(slot: int, node: GraphNode, output_index: int = 0, locked := false, force_unlock := false) -> void:
+func set_current_preview(slot : int, node : GraphNode, output_index : int = 0, locked : bool = false, force_unlock := false) -> void:
 	var preview = null
 	var old_preview = null
 	var old_locked_preview = null
@@ -1205,6 +1218,8 @@ func set_current_preview(slot: int, node: GraphNode, output_index: int = 0, lock
 			locked_preview[slot] = null
 		else:
 			locked_preview[slot] = preview
+		if slot > 0:
+			mm_steam.unlock_achievement("ACH_DOUBLE_VISION")
 	else:
 		if is_instance_valid(node) and current_preview[slot] != null and current_preview[slot].generator != node.generator:
 			old_preview = current_preview[slot].generator
@@ -1249,7 +1264,7 @@ func check_previews() -> void:
 		emit_signal("preview_changed", self)
 
 func on_drop_image_file(file_name : String) -> void:
-	do_paste({type="image", image=file_name})
+	do_paste({type="image", image=file_name, filter=true})
 
 
 func _on_Description_descriptions_changed(short_description, long_description):
@@ -1702,29 +1717,29 @@ func add_reroute_to_output(node : MMGraphNodeMinimal, port_index : int) -> void:
 	undoredo_create_step("Reroute output", generator.get_hier_name(), prev, next)
 
 func _get_connection_line(from : Vector2, to : Vector2) -> PackedVector2Array:
-	var off := 15.0 * connection_lines_curvature * 0.5 * zoom
-	var points := PackedVector2Array()
-	var mid := (from + to) * 0.5
+	var off : float = 15.0 * connection_lines_curvature * 0.5 * zoom
+	var points : PackedVector2Array = PackedVector2Array()
+	var mid : Vector2 = (from + to) * 0.5
 	match connection_line_style:
 		ConnectionStyle.DIRECT:
 			if to.x > from.x:
 				off += (to.x - from.x) * 0.1
-			var ma := Vector2(maxf(mid.x, from.x + off), mid.y)
-			var mb := Vector2(minf(mid.x, to.x - off), mid.y)
-			var f1 := Vector2(from.x + off, from.y)
-			var t1 := Vector2(to.x - off, to.y)
+			var ma : Vector2 = Vector2(maxf(mid.x, from.x + off), mid.y)
+			var mb : Vector2 = Vector2(minf(mid.x, to.x - off), mid.y)
+			var f1 : Vector2 = Vector2(from.x + off, from.y)
+			var t1 : Vector2 = Vector2(to.x - off, to.y)
 			points.append_array([from, f1, (f1 + ma) * 0.5, (t1 + mb) * 0.5, t1, to])
 			return points
 
 		ConnectionStyle.BEZIER:
 		# default behavior, adapted from:
 		# github.com/godotengine/godot/blob/4.4/scene/gui/graph_edit.cpp#L1282
-			var x_diff := to.x - from.x
-			var cp_offset := x_diff * connection_lines_curvature
-			if x_diff < 0:
-				cp_offset *= -1
+			var x_diff : float = to.x - from.x
+			var cp_offset : float = x_diff * connection_lines_curvature
+			if x_diff < 0.0:
+				cp_offset *= -1.0
 
-			var curve := Curve2D.new()
+			var curve : Curve2D = Curve2D.new()
 			curve.add_point(from)
 			curve.set_point_out(0, Vector2(cp_offset, 0))
 			curve.add_point(to)
@@ -1736,118 +1751,118 @@ func _get_connection_line(from : Vector2, to : Vector2) -> PackedVector2Array:
 				return curve.tessellate(1)
 
 		ConnectionStyle.MANHATTAN:
-			if abs(from.x - to.x) < 0.5 or abs(from.y - to.y) < 0.5:
+			if absf(from.x - to.x) < 0.5 or absf(from.y - to.y) < 0.5:
 				return PackedVector2Array([from, to])
-			var ma := Vector2(maxf(mid.x, from.x + off), mid.y)
-			var mb := Vector2(minf(mid.x, to.x - off), mid.y)
-			var f1 := Vector2(maxf(mid.x, from.x + off), from.y)
-			var t1 := Vector2(mb.x, to.y)
+			var ma : Vector2 = Vector2(maxf(mid.x, from.x + off), mid.y)
+			var mb : Vector2 = Vector2(minf(mid.x, to.x - off), mid.y)
+			var f1 : Vector2 = Vector2(maxf(mid.x, from.x + off), from.y)
+			var t1 : Vector2 = Vector2(mb.x, to.y)
 			points.append_array([from, f1, ma, mb, t1, to])
 			return points
 
 		ConnectionStyle.ROUNDED:
-			if abs(from.x - to.x) < 0.5 or abs(from.y - to.y) < 0.5:
+			if absf(from.x - to.x) < 0.5 or absf(from.y - to.y) < 0.5:
 				return PackedVector2Array([from,to])
-			var mb := mid
+			var mb : Vector2 = mid
 			points.append(from)
 
-			const pts := 12.0 # corner arc resolution
-			var max_radius := 75.0 # max. arc radius when from < to
-			var inv_max_radius := 25.0 # max. arc radius when from > to
+			const pts : float = 12.0 # corner arc resolution
+			var max_radius : float = 75.0 # max. arc radius when from < to
+			var inv_max_radius : float = 25.0 # max. arc radius when from > to
 
-			var round_fac := clampf(connection_lines_curvature * 0.5, 0.0, 1.0)
+			var round_fac : float = clampf(connection_lines_curvature * 0.5, 0.0, 1.0)
 			max_radius = maxf(max_radius * round_fac, 4.0)
 			inv_max_radius = maxf(inv_max_radius * round_fac , 2.0)
 
-			var r := minf(minf(absf(to.y - from.y) * 0.25,
+			var r : float = minf(minf(absf(to.y - from.y) * 0.25,
 					absf(from.x - to.x) * 0.25), max_radius)
 
 			if from.x < to.x:
 				for i : float in range(pts):
-					var x := lerpf(mid.x - r, mid.x, i/pts)
-					var y := lerpf(from.y, from.y + r * signf(to.y - from.y), i/pts)
+					var x : float = lerpf(mid.x - r, mid.x, i/pts)
+					var y : float = lerpf(from.y, from.y + r * signf(to.y - from.y), i/pts)
 					points.append(Vector2(x, from.y).lerp(Vector2(mid.x, y), i/pts))
 
 				for i : float in range(pts):
-					var x := lerpf(mid.x, mid.x + r, i/pts)
-					var y := lerpf(to.y + r * sign(from.y - to.y), to.y, i/pts)
+					var x : float = lerpf(mid.x, mid.x + r, i/pts)
+					var y : float = lerpf(to.y + r * sign(from.y - to.y), to.y, i/pts)
 					points.append(Vector2(mid.x, y).lerp(Vector2(x , to.y), i/pts))
 			else:
 				r = minf(r, inv_max_radius)
 				for i : float in range(pts):
-					var x := lerpf(from.x, from.x + r, i/pts)
-					var y := lerpf(from.y, from.y + r * signf(to.y - from.y), i/pts)
+					var x : float = lerpf(from.x, from.x + r, i/pts)
+					var y : float = lerpf(from.y, from.y + r * signf(to.y - from.y), i/pts)
 					points.append(Vector2(x , from.y).lerp(Vector2(from.x + r, y), i/pts))
 
-				var last := points[points.size() - 1]
+				var last : Vector2 = points[points.size() - 1]
 				mb.x = last.x
-				var voff := last.y + 0.01 * signf(mid.y - last.y)
+				var voff : float = last.y + 0.01 * signf(mid.y - last.y)
 				mb.y = minf(mid.y + r, voff) if from.y > to.y else maxf(mid.y - r, voff)
 				points.append(mb)
 
 				if from.y < to.y:
 					var t1 := Vector2(points[points.size() - 1].x, mb.y)
 					for i : float in range(pts):
-						var x := lerpf(t1.x, t1.x - r, i/pts)
-						var y := lerpf(t1.y, t1.y + r, i/pts)
+						var x : float = lerpf(t1.x, t1.x - r, i/pts)
+						var y : float = lerpf(t1.y, t1.y + r, i/pts)
 						points.append(Vector2(t1.x, y).lerp(Vector2(x , t1.y + r), i/pts))
 
-					var t2 := Vector2(to.x, mb.y + r)
+					var t2 : Vector2 = Vector2(to.x, mb.y + r)
 					r = minf(absf(t2.y - to.y) * 0.5, r)
 					for i : float in range(1, pts):
-						var x := lerpf(t2.x, t2.x - r, i/pts)
-						var y := lerpf(t2.y, t2.y + r, i/pts)
+						var x : float = lerpf(t2.x, t2.x - r, i/pts)
+						var y : float = lerpf(t2.y, t2.y + r, i/pts)
 						points.append(Vector2(x, t2.y).lerp(Vector2(t2.x - r, y), i/pts))
 
-					var t3 := Vector2(to.x - r, to.y - r)
+					var t3 : Vector2 = Vector2(to.x - r, to.y - r)
 					for i : float in range(pts):
-						var x := lerpf(t3.x, t3.x + r, i/pts)
-						var y := lerpf(t3.y, t3.y + r, i/pts)
+						var x : float = lerpf(t3.x, t3.x + r, i/pts)
+						var y : float = lerpf(t3.y, t3.y + r, i/pts)
 						points.append(Vector2(t3.x, y).lerp(Vector2(x , t3.y + r), i/pts))
 				else:
-					var t4 := points[points.size() - 1]
+					var t4 : Vector2 = points[points.size() - 1]
 
 					r = minf(absf(t4.y - to.y) * 0.5, r)
 					for i : float in range(pts):
-						var x := lerpf(t4.x, t4.x - r, i/pts)
-						var y := lerpf(t4.y, t4.y - r, i/pts)
+						var x : float = lerpf(t4.x, t4.x - r, i/pts)
+						var y : float = lerpf(t4.y, t4.y - r, i/pts)
 						points.append(Vector2(t4.x, y).lerp(Vector2(x, t4.y - r),i/pts))
 
-					var t5 := Vector2(to.x, t4.y - r)
+					var t5 : Vector2 = Vector2(to.x, t4.y - r)
 					r = minf(absf(t5.y - to.y) * 0.5, r)
 					for i : float in range(pts):
-						var x := lerpf(t5.x, t5.x - r, i/pts)
-						var y := lerpf(t5.y, t5.y - r, i/pts)
+						var x : float = lerpf(t5.x, t5.x - r, i/pts)
+						var y : float = lerpf(t5.y, t5.y - r, i/pts)
 						points.append(Vector2(x, t5.y).lerp(Vector2(t5.x - r ,y), i/pts))
 
-					var t6 := Vector2(to.x - r, to.y + r)
+					var t6 : Vector2 = Vector2(to.x - r, to.y + r)
 					for i : float in range(pts):
-						var x := lerpf(t6.x, t6.x + r, i/pts)
-						var y := lerpf(t6.y, t6.y - r, i/pts)
+						var x : float = lerpf(t6.x, t6.x + r, i/pts)
+						var y : float = lerpf(t6.y, t6.y - r, i/pts)
 						points.append(Vector2(t6.x, y).lerp(Vector2(x , t6.y - r), i/pts))
 			points.append(to)
 			return points
 
 		ConnectionStyle.DIAGONAL:
-			var start := from
-			var end := to
+			var start : Vector2 = from
+			var end : Vector2 = to
 			from.x += off
 			to.x -= off
 
-			if abs(from.x - to.x) < 0.5:
+			if absf(from.x - to.x) < 0.5:
 				return PackedVector2Array([start, from, to, end])
-			elif abs(from.y - to.y) < 0.5:
+			elif absf(from.y - to.y) < 0.5:
 				return PackedVector2Array([start, end])
 
-			var diff := mid - from
-			var from_a := mid - Vector2(diff.y, diff.y)
-			var mid_b := mid + Vector2(diff.x, diff.x)
-			var corner_from := Vector2(from.x, mid.y)
-			var corner_to := Vector2(to.x, mid.y)
+			var diff : Vector2 = mid - from
+			var from_a : Vector2 = mid - Vector2(diff.y, diff.y)
+			var mid_b : Vector2 = mid + Vector2(diff.x, diff.x)
+			var corner_from : Vector2 = Vector2(from.x, mid.y)
+			var corner_to : Vector2 = Vector2(to.x, mid.y)
 
-			var stack := (func(dir: float, diff_y: float) -> void:
-				var max_off := absf(diff_y) * 0.5
-				var h_offset = (corner_from.x - max_off) - (corner_to.x + max_off) >= 0.0
+			var stack : Callable = (func(dir : float, diff_y : float) -> void:
+				var max_off : float = absf(diff_y) * 0.5
+				var h_offset : bool = (corner_from.x - max_off) - (corner_to.x + max_off) >= 0.0
 				if not h_offset:
 					max_off = clampf(diff.x * 0.5, -diff.x, diff.y)
 				points.append(from)
@@ -1907,8 +1922,9 @@ func colorize_nodes() -> void:
 		return
 	undoredo.start_group()
 
-	var picker = ColorPicker.new()
+	var picker : ColorPicker = ColorPicker.new()
 	var popup : PopupPanel = PopupPanel.new()
+	popup.borderless = not mm_globals.get_config("color_picker_floating")
 	popup.add_child(picker)
 	popup.hide()
 	add_child(popup)
@@ -1946,7 +1962,7 @@ func _on_resized() -> void:
 
 func create_portals() -> void:
 	const tolerance_pixels : float = 2.0
-	var connection := get_closest_connection_at_point(
+	var connection : Dictionary = get_closest_connection_at_point(
 			get_local_mouse_position(), connection_lines_thickness + tolerance_pixels)
 	if connection.is_empty():
 		return
@@ -1955,8 +1971,8 @@ func create_portals() -> void:
 
 	var from_node : MMGraphNodeMinimal = get_node(NodePath(connection.from_node))
 	var to_node : MMGraphNodeMinimal = get_node(NodePath(connection.to_node))
-	var outpos := from_node.position_offset + from_node.get_output_port_position(connection.from_port)
-	var inpos := to_node.position_offset + to_node.get_input_port_position(connection.to_port)
+	var outpos : Vector2 = from_node.position_offset + from_node.get_output_port_position(connection.from_port)
+	var inpos : Vector2 = to_node.position_offset + to_node.get_input_port_position(connection.to_port)
 
 	outpos += Vector2(50, -12)
 	inpos += Vector2(-70, -12)
@@ -2009,3 +2025,68 @@ func _on_connection_drag_started(_from_node : StringName, _from_port : int, _is_
 
 func _on_connection_drag_ended() -> void:
 	is_dragging_connection = false
+
+func _on_button_reroll_pressed() -> void:
+	undoredo.start_group()
+	for node in get_children():
+		if (node is MMGraphNodeMinimal and node.has_method("on_randomness_pressed")
+				and node.randomness_button.visible):
+			if Input.is_key_pressed(KEY_SHIFT):
+				if node.selected:
+					node.on_randomness_pressed()
+			else:
+				node.on_randomness_pressed()
+	undoredo.end_group()
+
+func _on_button_reroll_mouse_entered() -> void:
+	mm_globals.set_tip_text("#LMB: Reroll all nodes, Shift+#LMB: Reroll selected nodes")
+
+func align_start() -> void:
+	var nodes : Array = get_selected_nodes()
+	var min_offset : float = INF
+
+	for node : GraphElement in nodes:
+		min_offset = minf(min_offset, node.position_offset.x)
+	for node : GraphElement in nodes:
+		node.position_offset.x = min_offset
+
+func align_end() -> void:
+	var nodes : Array = get_selected_nodes()
+	var max_offset : float = -INF
+
+	for node : GraphElement in nodes:
+		max_offset = maxf(max_offset, node.position_offset.x + node.size.x)
+	for node : GraphElement in nodes:
+		node.position_offset.x = max_offset - node.size.x
+
+func align_top() -> void:
+	var nodes : Array = get_selected_nodes().filter(func(n) -> bool: return n is GraphNode)
+	nodes.sort_custom(func(a: GraphNode, b: GraphNode):
+			return a.position_offset.x < b.position_offset.x)
+	for node in nodes:
+		node.position_offset.y = nodes[0].position_offset.y
+
+func straighten_connections() -> void:
+	# basic connection straightening
+	# expects selected nodes to be connected along a line
+	# and connections are made from left to right(in/out port position)
+	var nodes : Array = get_selected_nodes().filter(func(n) -> bool: return n is GraphNode)
+	if nodes.size() < 2:
+		return
+	nodes.sort_custom(func(a, b) -> bool:
+			return a.position_offset.x < b.position_offset.x)
+	for i in nodes.size() - 1:
+		var from_node : MMGraphNodeMinimal = nodes[i]
+		var to_node : MMGraphNodeMinimal = nodes[i + 1]
+		var conns : Array[Dictionary]
+		for c in connections:
+			if c.to_node == to_node.name:
+				conns.append(c)
+		if conns.is_empty():
+			return
+		for conn in conns:
+			if conn.from_node == from_node.name:
+				var from_pos_y = from_node.get_output_port_position(conn.from_port).y + from_node.position_offset.y
+				var to_pos_y = to_node.get_input_port_position(conn.to_port).y + to_node.position_offset.y
+				var y_diff = to_pos_y - from_pos_y
+				to_node.position_offset.y -= y_diff

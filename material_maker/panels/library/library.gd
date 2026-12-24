@@ -62,9 +62,7 @@ func _notification(what: int) -> void:
 
 func update_theme() -> void:
 	libraries_button.icon = get_theme_icon("settings", "MM_Icons")
-
-	var is_theme_classic : bool = "classic" in mm_globals.main_window.theme.resource_path
-	library_manager.update_section_colors(is_theme_classic)
+	library_manager.update_section_colors(ThemeUtils.is_classic_theme())
 
 func init_expanded_items() -> void:
 	var f = FileAccess.open("user://expanded_items.bin", FileAccess.READ)
@@ -210,9 +208,41 @@ func get_icon_name(item_name : String) -> String:
 
 func _on_Filter_text_changed(_filter : String) -> void:
 	update_tree()
+	mm_steam.unlock_achievement("ACH_TREASURE_HUNTER")
+
+func generate_transparent_node_sceenshot(node : GraphElement, save_path : String) -> void:
+	var csf : float = get_tree().root.content_scale_factor
+	var image : Image = get_viewport().get_texture().get_image()
+	image = image.get_region(Rect2(csf*(node.global_position-Vector2(6, 6)) ,csf*(node.size+Vector2(14, 12))))
+	# Make background transparent
+	image.convert(Image.FORMAT_RGBA8)
+	var border_color : Color = image.get_pixel(0, 0)
+	for y : int in image.get_height():
+		for x : int in image.get_width():
+			if image.get_pixel(x, y) != border_color:
+				break
+			image.set_pixel(x, y, Color(0, 0, 0, 0))
+		for x : int in range(image.get_width()-1, 0, -1):
+			if image.get_pixel(x, y) != border_color:
+				break
+			image.set_pixel(x, y, Color(0, 0, 0, 0))
+	@warning_ignore("narrowing_conversion")
+	image.resize(image.get_size().x/csf, image.get_size().y/csf, Image.INTERPOLATE_LANCZOS)
+	image.save_png(save_path)
+
+func generate_material_screenshots(graph_edit : MMGraphEdit) -> int:
+	# generate sceenshots for material nodes
+	var material_node : MMGraphNodeGeneric = graph_edit.get_node("node_Material")
+	for i in mm_loader.get_material_nodes().size():
+		await get_tree().create_timer(0.05).timeout
+		material_node._on_menu_id_pressed(i)
+		print(material_node.generator.model)
+		generate_transparent_node_sceenshot(material_node,
+			"res://material_maker/doc/images/node_%s.png" % [material_node.generator.model])
+	return mm_loader.get_material_nodes().size()
 
 # Should be moved to library manager
-func generate_screenshots(graph_edit : GraphEdit, parent_item : TreeItem = null) -> int:
+func generate_node_screenshots(graph_edit : GraphEdit, parent_item : TreeItem = null) -> int:
 	var count : int = 0
 	if parent_item == null:
 		parent_item = tree.get_root()
@@ -224,29 +254,15 @@ func generate_screenshots(graph_edit : GraphEdit, parent_item : TreeItem = null)
 		if item.get_metadata(0) != null:
 			var new_nodes = graph_edit.create_nodes(item.get_metadata(0))
 			await get_tree().create_timer(0.05).timeout
-			var image = get_viewport().get_texture().get_image()
-			var csf : float = mm_globals.ui_scale_factor()
-			image = image.get_region(Rect2(csf*(new_nodes[0].global_position-Vector2(6, 6)),csf*(new_nodes[0].size+Vector2(14, 12))))
-			# Make background transparent
-			image.convert(Image.FORMAT_RGBA8)
-			var border_color : Color = image.get_pixel(0, 0)
-			for y : int in image.get_height():
-				for x : int in image.get_width():
-					if image.get_pixel(x, y) != border_color:
-						break
-					image.set_pixel(x, y, Color(0, 0, 0, 0))
-				for x : int in range(image.get_width()-1, 0, -1):
-					if image.get_pixel(x, y) != border_color:
-						break
-					image.set_pixel(x, y, Color(0, 0, 0, 0))
+			generate_transparent_node_sceenshot(new_nodes[0],
+					"res://material_maker/doc/images/node_%s.png" % [get_icon_name(get_item_path(item))])
 			print(get_icon_name(get_item_path(item)))
-			image.resize(image.get_size().x/csf, image.get_size().y/csf, Image.INTERPOLATE_LANCZOS)
-			image.save_png("res://material_maker/doc/images/node_"+get_icon_name(get_item_path(item))+".png")
 			for n in new_nodes:
 				graph_edit.remove_node(n)
 			count += 1
-		var result = await generate_screenshots(graph_edit, item)
+		var result = await generate_node_screenshots(graph_edit, item)
 		count += result
+	
 	if parent_item == null:
 		graph_edit.remove_theme_stylebox_override("panel")
 	return count
@@ -352,6 +368,7 @@ func _on_Libraries_id_pressed(id : int) -> void:
 			var status = await dialog.enter_info()
 			if status.ok:
 				library_manager.create_library(status.path, status.name)
+				mm_globals.main_window.update_menus()
 		MENU_LOAD_LIBRARY:
 			if OS.get_name() == "HTML5":
 				pass
